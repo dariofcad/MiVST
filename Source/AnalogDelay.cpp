@@ -2,6 +2,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <vector>
 
@@ -14,11 +15,9 @@ enum class Param
     time, feedback, tone, drive, wow, hiss, mix, output, pingPong, count
 };
 
-inline juce::NormalisableRange<float> range (float lo, float hi, float centre)
+inline juce::NormalisableRange<float> range (float lo, float hi)
 {
-    juce::NormalisableRange<float> r (lo, hi);
-    r.setSkewForCentre (centre);
-    return r;
+    return { lo, hi };
 }
 
 // Soft asymmetric saturation: unity-ish gain at low level, tape/tube harmonics
@@ -75,20 +74,20 @@ public:
     {
         APVTS::ParameterLayout layout;
         auto addFloat = [&layout] (const char* id, const char* name,
-                                   float lo, float hi, float centre, float def)
+                                   float lo, float hi, float def)
         {
             layout.add (std::make_unique<juce::AudioParameterFloat> (
-                juce::ParameterID { id, 1 }, name, range (lo, hi, centre), def));
+                juce::ParameterID { id, 1 }, name, range (lo, hi), def));
         };
 
-        addFloat ("time",     "Tiempo",         10.0f, 1500.0f, 250.0f, 350.0f);
-        addFloat ("feedback", "Realimentación",  0.0f,   95.0f,  55.0f,  45.0f);
-        addFloat ("tone",     "Tono",          800.0f, 16000.0f, 3500.0f, 6500.0f);
-        addFloat ("drive",    "Calor",           0.0f,  100.0f,  30.0f,  30.0f);
-        addFloat ("wow",      "Wow / Flutter",   0.0f,  100.0f,  25.0f,  25.0f);
-        addFloat ("hiss",     "Ruido cinta",     0.0f,  100.0f,  15.0f,  10.0f);
-        addFloat ("mix",      "Mezcla",          0.0f,  100.0f,  35.0f,  35.0f);
-        addFloat ("output",   "Salida",        -24.0f,    6.0f,   0.0f,   0.0f);
+        addFloat ("time",     "Tiempo",         10.0f, 1500.0f, 350.0f);
+        addFloat ("feedback", "Realimentación",  0.0f,   95.0f,  45.0f);
+        addFloat ("tone",     "Tono",          800.0f, 16000.0f, 6500.0f);
+        addFloat ("drive",    "Calor",           0.0f,  100.0f,  30.0f);
+        addFloat ("wow",      "Wow / Flutter",   0.0f,  100.0f,  25.0f);
+        addFloat ("hiss",     "Ruido cinta",     0.0f,  100.0f,  10.0f);
+        addFloat ("mix",      "Mezcla",          0.0f,  100.0f,  35.0f);
+        addFloat ("output",   "Salida",        -24.0f,    6.0f,   0.0f);
 
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { "pingpong", 1 }, "Ping-Pong", false));
@@ -191,6 +190,7 @@ public:
 
         float wet[2] = {};
         float dry[2] = {};
+        float sumSq = 0.0f;
 
         for (int i = 0; i < n; ++i)
         {
@@ -251,7 +251,15 @@ public:
             const float wetGain = std::sin (mix * 0.5f * 3.14159265f);
             for (int ch = 0; ch < 2; ++ch)
                 out[ch][i] = (dry[ch] * dryGain + wet[ch] * wetGain) * outGain;
+
+            sumSq += 0.5f * (out[0][i] * out[0][i] + out[1][i] * out[1][i]);
         }
+
+        // VU ballistics: fast attack (~15 ms), slow return (~250 ms).
+        const float rms = std::sqrt (sumSq / (float) n);
+        const float coeff = std::exp (-1.0f / ((rms > levelEnv ? 0.015f : 0.25f) * sr));
+        levelEnv = rms + coeff * (levelEnv - rms);
+        outputLevel.store (juce::Decibels::gainToDecibels (levelEnv, -60.0f));
     }
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -280,10 +288,12 @@ public:
     }
 
     APVTS params;
+    std::atomic<float> outputLevel { -60.0f };
 
 private:
     std::vector<float> delayLines[2];
     int writePos = 0;
+    float levelEnv = 0.0f;
     std::array<float, 2> wowPhase {}, flutterPhase {}, drift {}, driftTarget {};
     std::array<juce::SmoothedValue<float>, (size_t) Param::pingPong> smooth;
     juce::dsp::StateVariableTPTFilter<float> hp[2], lp[2], bump[2];
@@ -299,7 +309,7 @@ struct Knob : public juce::Component
         label.setColour (juce::Label::textColourId, juce::Colour (0xffe6d5b8));
 
         slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 86, 20);
+        slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 16);
         slider.setTextValueSuffix (suffix);
         slider.setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (0xffe0a045));
         slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff4a3b2c));
@@ -315,7 +325,7 @@ struct Knob : public juce::Component
     void resized() override
     {
         auto area = getLocalBounds();
-        label.setBounds (area.removeFromTop (22));
+        label.setBounds (area.removeFromTop (16));
         slider.setBounds (area);
     }
 
@@ -324,55 +334,105 @@ struct Knob : public juce::Component
     std::unique_ptr<APVTS::SliderAttachment> attachment;
 };
 
-class TapeDisplay : public juce::Component, private juce::Timer
+class VuMeter : public juce::Component, private juce::Timer
 {
 public:
-    explicit TapeDisplay (AnalogDelay& p) : proc (p)
+    explicit VuMeter (AnalogDelay& p) : proc (p)
     {
         startTimerHz (30);
     }
 
     void paint (juce::Graphics& g) override
     {
-        auto area = getLocalBounds().reduced (6);
-        g.setColour (juce::Colour (0xff120e0b));
-        g.fillRoundedRectangle (area.toFloat(), 6.0f);
+        const auto box = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (0xff0f0c09));
+        g.fillRoundedRectangle (box, 6.0f);
+
+        const auto face = box.reduced (3.0f);
+        g.setColour (juce::Colour (0xfff0e2c4));
+        g.fillRoundedRectangle (face, 4.0f);
         g.setColour (juce::Colour (0xff4a3b2c));
-        g.drawRoundedRectangle (area.toFloat(), 6.0f, 1.0f);
+        g.drawRoundedRectangle (face, 4.0f, 1.0f);
 
-        const float fb = proc.value ("feedback") * 0.01f;
-        const float time = proc.value ("time");
-        const bool pingPong = proc.value ("pingpong") > 0.5f;
+        const float cx = face.getCentreX();
+        const float pivotY = face.getBottom() - 3.0f;
+        const float radius = face.getHeight() * 1.6f;
 
-        g.setColour (juce::Colour (0xffe0a045));
-        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-        g.drawText (juce::String (time, 0) + " ms", area.removeFromLeft (90),
-                    juce::Justification::centredLeft);
-
-        g.setColour (juce::Colour (0xffb39870));
-        g.drawText (pingPong ? "PING-PONG" : "ESTÉREO", area.removeFromRight (110),
-                    juce::Justification::centredRight);
-
-        constexpr int dots = 10;
-        const int dotW = area.getWidth() / dots;
-        const float period = juce::jmax (60.0f, time);
-        const float phase = std::fmod ((float) juce::Time::getMillisecondCounter(), period) / period;
-
-        for (int d = 0; d < dots; ++d)
+        auto angleFor = [] (float db)
         {
-            const float decay = std::pow (fb, (float) d);
-            const float hit = juce::jlimit (0.0f, 1.0f, 1.0f - std::abs (phase - (float) d / dots) * dots * 0.9f);
-            const float glow = decay * (0.45f + 0.55f * hit);
-            const auto box = area.removeFromLeft (dotW).reduced (3, 18).toFloat();
+            return juce::jmap (juce::jlimit (-20.0f, 3.0f, db), -20.0f, 3.0f, -0.88f, 0.88f);
+        };
+        auto pointFor = [&] (float a, float r)
+        {
+            return juce::Point<float> (cx + r * std::sin (a), pivotY - r * std::cos (a));
+        };
 
-            g.setColour (juce::Colour (0xffe0a045).withAlpha (0.12f + 0.88f * glow));
-            g.fillEllipse (box);
+        // Scale arc and red overload zone
+        juce::Path scale, redZone;
+        for (int i = 0; i <= 46; ++i)
+        {
+            const float db = juce::jmap ((float) i, 0.0f, 46.0f, -20.0f, 3.0f);
+            const auto pt = pointFor (angleFor (db), radius);
+            if (i == 0) scale.startNewSubPath (pt);
+            else scale.lineTo (pt);
+            if (db >= 0.0f)
+            {
+                if (redZone.isEmpty()) redZone.startNewSubPath (pt);
+                else redZone.lineTo (pt);
+            }
         }
+        g.setColour (juce::Colour (0xff3b2f22));
+        g.strokePath (scale, juce::PathStrokeType (1.0f));
+        g.setColour (juce::Colour (0xffc22f22));
+        g.strokePath (redZone, juce::PathStrokeType (2.2f));
+
+        const float marks[] = { -20, -10, -7, -5, -3, 0, 1, 2, 3 };
+        g.setFont (juce::FontOptions (7.5f, juce::Font::bold));
+        for (float db : marks)
+        {
+            const float a = angleFor (db);
+            const bool red = db >= 0.0f;
+            g.setColour (red ? juce::Colour (0xffc22f22) : juce::Colour (0xff3b2f22));
+            g.drawLine (juce::Line<float> (pointFor (a, radius), pointFor (a, radius - 6.0f)), 1.0f);
+
+            if (db == -20 || db == -10 || db == -5 || db == 0 || db == 3)
+            {
+                const auto lp = pointFor (a, radius - 16.0f);
+                g.drawText (juce::String (db, 0), lp.getX() - 11.0f, lp.getY() - 5.0f,
+                            22.0f, 10.0f, juce::Justification::centred);
+            }
+        }
+
+        g.setColour (juce::Colour (0xff3b2f22));
+        g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+        g.drawText ("VU", cx - 16.0f, pivotY - 24.0f, 32.0f, 12.0f, juce::Justification::centred);
+
+        g.setFont (juce::FontOptions (8.0f));
+        g.drawText (juce::String (proc.value ("time"), 0) + " ms",
+                    face.getX() + 8.0f, face.getY() + 4.0f, 76.0f, 12.0f, juce::Justification::left);
+        g.drawText (proc.value ("pingpong") > 0.5f ? "PING-PONG" : "ESTÉREO",
+                    face.getRight() - 84.0f, face.getY() + 4.0f, 76.0f, 12.0f, juce::Justification::right);
+
+        // Needle with mechanical inertia
+        needleDb += 0.22f * (juce::jlimit (-26.0f, 4.0f, proc.outputLevel.load()) - needleDb);
+        const float a = angleFor (needleDb);
+        const auto tip = pointFor (a, radius - 2.0f);
+        const auto tail = pointFor (a, -6.0f);
+
+        g.setColour (juce::Colour (0x40000000));
+        g.drawLine (juce::Line<float> (tail.translated (1.0f, 1.0f), tip.translated (1.0f, 1.0f)), 1.8f);
+        g.setColour (juce::Colour (0xff1a1510));
+        g.drawLine (juce::Line<float> (tail, tip), 1.3f);
+        g.setColour (juce::Colour (0xff8a6f4c));
+        g.fillEllipse (cx - 3.5f, pivotY - 3.5f, 7.0f, 7.0f);
+        g.setColour (juce::Colour (0xff2b2118));
+        g.fillEllipse (cx - 1.8f, pivotY - 1.8f, 3.6f, 3.6f);
     }
 
 private:
     void timerCallback() override { repaint(); }
     AnalogDelay& proc;
+    float needleDb = -26.0f;
 };
 
 class AnalogDelayEditor : public juce::AudioProcessorEditor
@@ -395,7 +455,7 @@ public:
         for (auto& d : defs)
             addAndMakeVisible (knobs.add (new Knob (p.params, d.id, d.name, d.suffix)));
 
-        addAndMakeVisible (display);
+        addAndMakeVisible (meter);
         pingPong.setButtonText ("Ping-Pong estéreo");
         pingPong.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffe6d5b8));
         pingPong.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffe0a045));
@@ -403,36 +463,37 @@ public:
         addAndMakeVisible (pingPong);
         ppAttachment = std::make_unique<APVTS::ButtonAttachment> (p.params, "pingpong", pingPong);
 
-        setSize (860, 500);
+        setSize (660, 390);
     }
 
     void paint (juce::Graphics& g) override
     {
         g.fillAll (juce::Colour (0xff1e1916));
         g.setColour (juce::Colour (0xff2b231d));
-        g.fillRoundedRectangle (getLocalBounds().reduced (8).toFloat(), 10.0f);
+        g.fillRoundedRectangle (getLocalBounds().reduced (6).toFloat(), 8.0f);
         g.setColour (juce::Colour (0xff4a3b2c));
-        g.drawRoundedRectangle (getLocalBounds().reduced (8).toFloat(), 10.0f, 1.0f);
+        g.drawRoundedRectangle (getLocalBounds().reduced (6).toFloat(), 8.0f, 1.0f);
 
-        auto head = getLocalBounds().reduced (20).removeFromTop (56);
+        auto head = getLocalBounds().reduced (12).removeFromTop (36);
         g.setColour (juce::Colour (0xffe0a045));
-        g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-        g.drawText ("ANALOG DELAY", head.removeFromLeft (260),
+        g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+        g.drawText ("ANALOG DELAY", head.removeFromLeft (200),
                     juce::Justification::centredLeft);
         g.setColour (juce::Colour (0xff9e876a));
-        g.setFont (juce::FontOptions (11.0f));
+        g.setFont (juce::FontOptions (9.0f));
         g.drawText ("TAPE ECHO  ·  dariofcad", head, juce::Justification::centredRight);
     }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced (20);
-        area.removeFromTop (56);
-        display.setBounds (area.removeFromTop (66));
-        area.removeFromTop (12);
+        auto area = getLocalBounds().reduced (12);
+        area.removeFromTop (36);
+        area.removeFromTop (4);
+        meter.setBounds (area.removeFromTop (78));
+        area.removeFromTop (8);
 
-        auto bottom = area.removeFromBottom (44);
-        pingPong.setBounds (bottom.removeFromLeft (180));
+        auto bottom = area.removeFromBottom (26);
+        pingPong.setBounds (bottom.removeFromLeft (160));
 
         const int colW = area.getWidth() / 4;
         const int rowH = area.getHeight() / 2;
@@ -445,7 +506,7 @@ public:
 
 private:
     AnalogDelay& proc;
-    TapeDisplay display { proc };
+    VuMeter meter { proc };
     juce::OwnedArray<Knob> knobs;
     juce::ToggleButton pingPong;
     std::unique_ptr<APVTS::ButtonAttachment> ppAttachment;
