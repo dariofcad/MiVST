@@ -1,4 +1,4 @@
-name: Compilar VST3
+name: Compilar VST3 y AU
 on: [push, workflow_dispatch]
 permissions:
   contents: write
@@ -10,6 +10,7 @@ jobs:
       - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --parallel
       - run: cd build/MiniEQ_artefacts/Release/VST3 && zip -ry "$GITHUB_WORKSPACE/plugin.zip" MiniEQ.vst3
-      - run: gh release create "v${{ github.run_number }}" plugin.zip --generate-notes
+      - run: cd build/MiniEQ_artefacts/Release/AU && zip -ry "$GITHUB_WORKSPACE/plugin-au.zip" MiniEQ.component
+      - run: gh release create "v${{ github.run_number }}" plugin.zip plugin-au.zip --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
