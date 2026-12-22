@@ -9,8 +9,10 @@ jobs:
       - uses: actions/checkout@v5
       - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --parallel
+      - run: cd build/AnalogDelay_artefacts/Release/VST3 && zip -ry "$GITHUB_WORKSPACE/AnalogDelay-vst3.zip" AnalogDelay.vst3
+      - run: cd build/AnalogDelay_artefacts/Release/AU && zip -ry "$GITHUB_WORKSPACE/AnalogDelay-au.zip" AnalogDelay.component
       - run: cd build/MiniEQ_artefacts/Release/VST3 && zip -ry "$GITHUB_WORKSPACE/plugin.zip" MiniEQ.vst3
       - run: cd build/MiniEQ_artefacts/Release/AU && zip -ry "$GITHUB_WORKSPACE/plugin-au.zip" MiniEQ.component
-      - run: gh release create "v${{ github.run_number }}" plugin.zip plugin-au.zip --generate-notes
+      - run: gh release create "v${{ github.run_number }}" AnalogDelay-vst3.zip AnalogDelay-au.zip plugin.zip plugin-au.zip --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
