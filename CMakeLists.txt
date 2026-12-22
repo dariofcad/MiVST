@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0 CACHE STRING "")
-project(MiniEQ VERSION 0.1.0)
+project(MiniEQ VERSION 0.1.1)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -13,8 +13,8 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(MiniEQ
     PRODUCT_NAME "MiniEQ"
     COMPANY_NAME "dariofcad"
-    PLUGIN_MANUFACTURER_CODE Dfca
-    PLUGIN_CODE Meq1
+    PLUGIN_MANUFACTURER_CODE Dfc2
+    PLUGIN_CODE Meq2
     FORMATS VST3 AU
     AU_MAIN_TYPE kAudioUnitType_Effect
     VST3_CATEGORIES Fx EQ)
@@ -32,8 +32,8 @@ target_link_libraries(MiniEQ
 juce_add_plugin(AnalogDelay
     PRODUCT_NAME "AnalogDelay"
     COMPANY_NAME "dariofcad"
-    PLUGIN_MANUFACTURER_CODE Dfca
-    PLUGIN_CODE Adly
+    PLUGIN_MANUFACTURER_CODE Dfc2
+    PLUGIN_CODE Adl2
     FORMATS VST3 AU
     AU_MAIN_TYPE kAudioUnitType_Effect
     VST3_CATEGORIES Fx Delay)
