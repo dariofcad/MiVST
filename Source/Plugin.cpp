@@ -73,8 +73,10 @@ public:
 
     bool isBusesLayoutSupported (const BusesLayout& l) const override
     {
-        return l.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
-            && l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+        const auto in  = l.getMainInputChannelSet();
+        const auto out = l.getMainOutputChannelSet();
+        return (in == juce::AudioChannelSet::mono()   && out == juce::AudioChannelSet::mono())
+            || (in == juce::AudioChannelSet::stereo() && out == juce::AudioChannelSet::stereo());
     }
 
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
@@ -101,10 +103,21 @@ public:
             makeup[b] = dbToGain (value ("m" + n));
         }
 
-        auto* left = buffer.getWritePointer (0);
-        auto* right = buffer.getWritePointer (1);
+        juce::AudioBuffer<float> stereo;
+        auto* audio = &buffer;
+        if (buffer.getNumChannels() < 2)
+        {
+            stereo.setSize (2, buffer.getNumSamples());
+            stereo.copyFrom (0, 0, buffer, 0, 0, buffer.getNumSamples());
+            stereo.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
+            audio = &stereo;
+        }
 
-        for (int s = 0; s < buffer.getNumSamples(); ++s)
+        const int n = audio->getNumSamples();
+        auto* left = audio->getWritePointer (0);
+        auto* right = audio->getWritePointer (1);
+
+        for (int s = 0; s < n; ++s)
         {
             const float in = inGain.getNextValue();
             float x[2] = { left[s] * in, right[s] * in };
@@ -158,6 +171,13 @@ public:
                     frameReady.store (true);
                 }
             }
+        }
+
+        if (audio != &buffer)
+        {
+            auto* mono = buffer.getWritePointer (0);
+            for (int s = 0; s < n; ++s)
+                mono[s] = 0.5f * (left[s] + right[s]);
         }
 
         for (int b = 0; b < numBands; ++b)

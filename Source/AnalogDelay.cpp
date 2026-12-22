@@ -149,14 +149,25 @@ public:
 
     bool isBusesLayoutSupported (const BusesLayout& l) const override
     {
-        return l.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
-            && l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+        const auto in  = l.getMainInputChannelSet();
+        const auto out = l.getMainOutputChannelSet();
+        return (in == juce::AudioChannelSet::mono()   && out == juce::AudioChannelSet::mono())
+            || (in == juce::AudioChannelSet::stereo() && out == juce::AudioChannelSet::stereo());
     }
 
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
     {
         juce::ScopedNoDenormals noDenormals;
-        const int n = buffer.getNumSamples();
+        juce::AudioBuffer<float> stereo;
+        auto* audio = &buffer;
+        if (buffer.getNumChannels() < 2)
+        {
+            stereo.setSize (2, buffer.getNumSamples());
+            stereo.copyFrom (0, 0, buffer, 0, 0, buffer.getNumSamples());
+            stereo.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
+            audio = &stereo;
+        }
+        const int n = audio->getNumSamples();
         const float sr = (float) getSampleRate();
         const int lineLen = (int) delayLines[0].size();
         if (lineLen <= 1 || sr <= 0.0f)
@@ -181,8 +192,8 @@ public:
         sOut.setTargetValue (value ("output"));
 
         const bool pingPong = value ("pingpong") > 0.5f;
-        const float* in[2] = { buffer.getReadPointer (0), buffer.getReadPointer (1) };
-        float* out[2] = { buffer.getWritePointer (0), buffer.getWritePointer (1) };
+        const float* in[2] = { audio->getReadPointer (0), audio->getReadPointer (1) };
+        float* out[2] = { audio->getWritePointer (0), audio->getWritePointer (1) };
 
         constexpr float twoPi = 6.28318530718f;
         constexpr float wowHz = 0.43f;
@@ -260,6 +271,13 @@ public:
         const float coeff = std::exp (-1.0f / ((rms > levelEnv ? 0.015f : 0.25f) * sr));
         levelEnv = rms + coeff * (levelEnv - rms);
         outputLevel.store (juce::Decibels::gainToDecibels (levelEnv, -60.0f));
+
+        if (audio != &buffer)
+        {
+            auto* mono = buffer.getWritePointer (0);
+            for (int s = 0; s < n; ++s)
+                mono[s] = 0.5f * (out[0][s] + out[1][s]);
+        }
     }
 
     juce::AudioProcessorEditor* createEditor() override;
