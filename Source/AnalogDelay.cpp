@@ -147,14 +147,9 @@ public:
             line.clear();
     }
 
-    bool isBusesLayoutSupported (const BusesLayout& l) const override
+    bool isBusesLayoutSupported (const BusesLayout&) const override
     {
-        auto monoOrStereo = [] (const juce::AudioChannelSet& s)
-        {
-            return s == juce::AudioChannelSet::mono() || s == juce::AudioChannelSet::stereo();
-        };
-        return monoOrStereo (l.getMainInputChannelSet())
-            && monoOrStereo (l.getMainOutputChannelSet());
+        return true; // AU reports wildcard channel config (-1/-2), so Logic lists it on mono tracks too
     }
 
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
@@ -162,11 +157,13 @@ public:
         juce::ScopedNoDenormals noDenormals;
         juce::AudioBuffer<float> stereo;
         auto* audio = &buffer;
-        if (buffer.getNumChannels() < 2)
+        if (buffer.getNumChannels() != 2)
         {
             stereo.setSize (2, buffer.getNumSamples());
-            stereo.copyFrom (0, 0, buffer, 0, 0, buffer.getNumSamples());
-            stereo.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
+            for (int ch = 0; ch < 2; ++ch)
+                stereo.copyFrom (ch, 0, buffer,
+                                 juce::jmin (ch, buffer.getNumChannels() - 1), 0,
+                                 buffer.getNumSamples());
             audio = &stereo;
         }
         const int n = audio->getNumSamples();
@@ -276,9 +273,17 @@ public:
 
         if (audio != &buffer)
         {
-            auto* mono = buffer.getWritePointer (0);
-            for (int s = 0; s < n; ++s)
-                mono[s] = 0.5f * (out[0][s] + out[1][s]);
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            {
+                if (buffer.getNumChannels() == 1)
+                {
+                    auto* mono = buffer.getWritePointer (0);
+                    for (int s = 0; s < n; ++s)
+                        mono[s] = 0.5f * (out[0][s] + out[1][s]);
+                }
+                else
+                    buffer.copyFrom (ch, 0, *audio, juce::jmin (ch, 1), 0, n);
+            }
         }
     }
 
