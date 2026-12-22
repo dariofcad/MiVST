@@ -15,7 +15,8 @@ juce_add_plugin(MiniEQ
     COMPANY_NAME "dariofcad"
     PLUGIN_MANUFACTURER_CODE Dfca
     PLUGIN_CODE Meq1
-    FORMATS VST3
+    FORMATS VST3 AU
+    AU_MAIN_TYPE kAudioUnitType_Effect
     VST3_CATEGORIES Fx EQ)
 
 target_sources(MiniEQ PRIVATE Source/Plugin.cpp)
