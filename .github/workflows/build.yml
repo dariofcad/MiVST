@@ -1,0 +1,15 @@
+name: Compilar VST3
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --parallel
+      - run: cd build/MiniEQ_artefacts/Release/VST3 && zip -ry "$GITHUB_WORKSPACE/plugin.zip" MiniEQ.vst3
+      - run: gh release create "v${{ github.run_number }}" plugin.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
