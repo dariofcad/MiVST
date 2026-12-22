@@ -300,44 +300,62 @@ private:
     juce::Random noise;
 };
 
-struct Knob : public juce::Component
+struct Fader : public juce::Component, private juce::Timer
 {
-    Knob (APVTS& state, const juce::String& id, const juce::String& name, const juce::String& suffix)
+    Fader (APVTS& state, const juce::String& id, const juce::String& name,
+           const juce::String& valueSuffix, int valueDecimals)
+        : suffix (valueSuffix), decimals (valueDecimals)
     {
+        startTimerHz (15);
         label.setText (name, juce::dontSendNotification);
-        label.setJustificationType (juce::Justification::centred);
+        label.setJustificationType (juce::Justification::centredLeft);
         label.setColour (juce::Label::textColourId, juce::Colour (0xffe6d5b8));
+        label.setFont (juce::FontOptions (8.0f));
 
-        slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 16);
-        slider.setTextValueSuffix (suffix);
-        slider.setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (0xffe0a045));
-        slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff4a3b2c));
-        slider.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffd8c3a0));
-        slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff17120e));
-        slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff4a3b2c));
+        value.setJustificationType (juce::Justification::centredRight);
+        value.setColour (juce::Label::textColourId, juce::Colour (0xffe0a045));
+        value.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+
+        slider.setSliderStyle (juce::Slider::LinearHorizontal);
+        slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        slider.setColour (juce::Slider::trackColourId, juce::Colour (0xff4a3b2c));
+        slider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffe0a045));
+        slider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff17120e));
+        slider.onValueChange = [this] { updateText(); };
 
         addAndMakeVisible (label);
         addAndMakeVisible (slider);
+        addAndMakeVisible (value);
         attachment = std::make_unique<APVTS::SliderAttachment> (state, id, slider);
+        updateText();
     }
 
     void resized() override
     {
         auto area = getLocalBounds();
-        label.setBounds (area.removeFromTop (16));
-        slider.setBounds (area);
+        label.setBounds (area.removeFromLeft (64));
+        value.setBounds (area.removeFromRight (62));
+        slider.setBounds (area.reduced (2, 3));
     }
 
-    juce::Label label;
+    void timerCallback() override { updateText(); }
+
+    void updateText()
+    {
+        value.setText (juce::String (slider.getValue(), decimals) + suffix, juce::dontSendNotification);
+    }
+
+    juce::String suffix;
+    int decimals;
+    juce::Label label, value;
     juce::Slider slider;
     std::unique_ptr<APVTS::SliderAttachment> attachment;
 };
 
-class VuMeter : public juce::Component, private juce::Timer
+class LedMeter : public juce::Component, private juce::Timer
 {
 public:
-    explicit VuMeter (AnalogDelay& p) : proc (p)
+    explicit LedMeter (AnalogDelay& p) : proc (p)
     {
         startTimerHz (30);
     }
@@ -345,94 +363,42 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto box = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff0f0c09));
-        g.fillRoundedRectangle (box, 6.0f);
+        g.setColour (juce::Colour (0xff110d0a));
+        g.fillRoundedRectangle (box, 3.0f);
 
-        const auto face = box.reduced (3.0f);
-        g.setColour (juce::Colour (0xfff0e2c4));
-        g.fillRoundedRectangle (face, 4.0f);
-        g.setColour (juce::Colour (0xff4a3b2c));
-        g.drawRoundedRectangle (face, 4.0f, 1.0f);
+        constexpr int leds = 28;
+        const float pad = 3.0f, gap = 1.5f;
+        const float w = (box.getWidth() - 2.0f * pad - (leds - 1) * gap) / (float) leds;
+        const float h = box.getHeight() - 4.0f;
 
-        const float cx = face.getCentreX();
-        const float pivotY = face.getBottom() - 3.0f;
-        const float radius = face.getHeight() * 1.6f;
+        const float db = proc.outputLevel.load();
+        peakDb = juce::jmax (db, peakDb - 0.07f);
+        const int peakIdx = juce::jlimit (0, leds - 1,
+            juce::roundToInt (juce::jmap (peakDb, -30.0f, 3.0f, 0.0f, (float) (leds - 1))));
 
-        auto angleFor = [] (float db)
+        for (int i = 0; i < leds; ++i)
         {
-            return juce::jmap (juce::jlimit (-20.0f, 3.0f, db), -20.0f, 3.0f, -0.88f, 0.88f);
-        };
-        auto pointFor = [&] (float a, float r)
-        {
-            return juce::Point<float> (cx + r * std::sin (a), pivotY - r * std::cos (a));
-        };
+            const float ledDb = juce::jmap ((float) i, 0.0f, (float) (leds - 1), -30.0f, 3.0f);
+            const auto colour = i < 18 ? juce::Colour (0xff62d05a)
+                              : i < 24 ? juce::Colour (0xffe8b93a)
+                                       : juce::Colour (0xffe04838);
+            const bool lit = db >= ledDb;
+            const bool peak = i == peakIdx && peakDb > -29.0f;
 
-        // Scale arc and red overload zone
-        juce::Path scale, redZone;
-        for (int i = 0; i <= 46; ++i)
-        {
-            const float db = juce::jmap ((float) i, 0.0f, 46.0f, -20.0f, 3.0f);
-            const auto pt = pointFor (angleFor (db), radius);
-            if (i == 0) scale.startNewSubPath (pt);
-            else scale.lineTo (pt);
-            if (db >= 0.0f)
+            g.setColour (colour.withAlpha (lit || peak ? 1.0f : 0.10f));
+            g.fillRect (pad + i * (w + gap), 2.0f, w, h);
+            if (peak)
             {
-                if (redZone.isEmpty()) redZone.startNewSubPath (pt);
-                else redZone.lineTo (pt);
+                g.setColour (colour.brighter (0.4f));
+                g.fillRect (pad + i * (w + gap), 2.0f, w, h);
             }
         }
-        g.setColour (juce::Colour (0xff3b2f22));
-        g.strokePath (scale, juce::PathStrokeType (1.0f));
-        g.setColour (juce::Colour (0xffc22f22));
-        g.strokePath (redZone, juce::PathStrokeType (2.2f));
-
-        const float marks[] = { -20, -10, -7, -5, -3, 0, 1, 2, 3 };
-        g.setFont (juce::FontOptions (7.5f, juce::Font::bold));
-        for (float db : marks)
-        {
-            const float a = angleFor (db);
-            const bool red = db >= 0.0f;
-            g.setColour (red ? juce::Colour (0xffc22f22) : juce::Colour (0xff3b2f22));
-            g.drawLine (juce::Line<float> (pointFor (a, radius), pointFor (a, radius - 6.0f)), 1.0f);
-
-            if (db == -20 || db == -10 || db == -5 || db == 0 || db == 3)
-            {
-                const auto lp = pointFor (a, radius - 16.0f);
-                g.drawText (juce::String (db, 0), lp.getX() - 11.0f, lp.getY() - 5.0f,
-                            22.0f, 10.0f, juce::Justification::centred);
-            }
-        }
-
-        g.setColour (juce::Colour (0xff3b2f22));
-        g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
-        g.drawText ("VU", cx - 16.0f, pivotY - 24.0f, 32.0f, 12.0f, juce::Justification::centred);
-
-        g.setFont (juce::FontOptions (8.0f));
-        g.drawText (juce::String (proc.value ("time"), 0) + " ms",
-                    face.getX() + 8.0f, face.getY() + 4.0f, 76.0f, 12.0f, juce::Justification::left);
-        g.drawText (proc.value ("pingpong") > 0.5f ? "PING-PONG" : "ESTÉREO",
-                    face.getRight() - 84.0f, face.getY() + 4.0f, 76.0f, 12.0f, juce::Justification::right);
-
-        // Needle with mechanical inertia
-        needleDb += 0.22f * (juce::jlimit (-26.0f, 4.0f, proc.outputLevel.load()) - needleDb);
-        const float a = angleFor (needleDb);
-        const auto tip = pointFor (a, radius - 2.0f);
-        const auto tail = pointFor (a, -6.0f);
-
-        g.setColour (juce::Colour (0x40000000));
-        g.drawLine (juce::Line<float> (tail.translated (1.0f, 1.0f), tip.translated (1.0f, 1.0f)), 1.8f);
-        g.setColour (juce::Colour (0xff1a1510));
-        g.drawLine (juce::Line<float> (tail, tip), 1.3f);
-        g.setColour (juce::Colour (0xff8a6f4c));
-        g.fillEllipse (cx - 3.5f, pivotY - 3.5f, 7.0f, 7.0f);
-        g.setColour (juce::Colour (0xff2b2118));
-        g.fillEllipse (cx - 1.8f, pivotY - 1.8f, 3.6f, 3.6f);
     }
 
 private:
     void timerCallback() override { repaint(); }
     AnalogDelay& proc;
-    float needleDb = -26.0f;
+    float peakDb = -60.0f;
 };
 
 class AnalogDelayEditor : public juce::AudioProcessorEditor
@@ -440,74 +406,70 @@ class AnalogDelayEditor : public juce::AudioProcessorEditor
 public:
     explicit AnalogDelayEditor (AnalogDelay& p) : AudioProcessorEditor (p), proc (p)
     {
-        const struct { const char* id; const char* name; const char* suffix; }
+        const struct { const char* id; const char* name; const char* suffix; int decimals; }
             defs[] = {
-                { "time",     "Tiempo",          " ms" },
-                { "feedback", "Realimentación",  " %" },
-                { "tone",     "Tono",            " Hz" },
-                { "drive",    "Calor",           " %" },
-                { "wow",      "Wow / Flutter",   " %" },
-                { "hiss",     "Ruido cinta",     " %" },
-                { "mix",      "Mezcla",          " %" },
-                { "output",   "Salida",          " dB" }
+                { "time",     "Tiempo",  " ms", 0 },
+                { "feedback", "Realim.", " %",  0 },
+                { "tone",     "Tono",    " Hz", 0 },
+                { "drive",    "Calor",   " %",  0 },
+                { "wow",      "Wow",     " %",  0 },
+                { "hiss",     "Ruido",   " %",  0 },
+                { "mix",      "Mezcla",  " %",  0 },
+                { "output",   "Salida",  " dB", 1 }
             };
 
         for (auto& d : defs)
-            addAndMakeVisible (knobs.add (new Knob (p.params, d.id, d.name, d.suffix)));
+            addAndMakeVisible (faders.add (new Fader (p.params, d.id, d.name, d.suffix, d.decimals)));
 
         addAndMakeVisible (meter);
-        pingPong.setButtonText ("Ping-Pong estéreo");
+        pingPong.setButtonText ("Ping-Pong");
         pingPong.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffe6d5b8));
         pingPong.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffe0a045));
         pingPong.setColour (juce::ToggleButton::tickDisabledColourId, juce::Colour (0xff6b5845));
         addAndMakeVisible (pingPong);
         ppAttachment = std::make_unique<APVTS::ButtonAttachment> (p.params, "pingpong", pingPong);
 
-        setSize (660, 390);
+        setSize (330, 195);
     }
 
     void paint (juce::Graphics& g) override
     {
         g.fillAll (juce::Colour (0xff1e1916));
         g.setColour (juce::Colour (0xff2b231d));
-        g.fillRoundedRectangle (getLocalBounds().reduced (6).toFloat(), 8.0f);
+        g.fillRoundedRectangle (getLocalBounds().reduced (4).toFloat(), 6.0f);
         g.setColour (juce::Colour (0xff4a3b2c));
-        g.drawRoundedRectangle (getLocalBounds().reduced (6).toFloat(), 8.0f, 1.0f);
+        g.drawRoundedRectangle (getLocalBounds().reduced (4).toFloat(), 6.0f, 1.0f);
 
-        auto head = getLocalBounds().reduced (12).removeFromTop (36);
+        auto head = getLocalBounds().reduced (6).removeFromTop (16);
         g.setColour (juce::Colour (0xffe0a045));
-        g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-        g.drawText ("ANALOG DELAY", head.removeFromLeft (200),
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.drawText ("ANALOG DELAY", head.removeFromLeft (120),
                     juce::Justification::centredLeft);
         g.setColour (juce::Colour (0xff9e876a));
-        g.setFont (juce::FontOptions (9.0f));
-        g.drawText ("TAPE ECHO  ·  dariofcad", head, juce::Justification::centredRight);
+        g.setFont (juce::FontOptions (8.0f));
+        g.drawText (juce::String (proc.value ("time"), 0) + " ms  ·  dariofcad", head,
+                    juce::Justification::centredRight);
     }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced (12);
-        area.removeFromTop (36);
-        area.removeFromTop (4);
-        meter.setBounds (area.removeFromTop (78));
-        area.removeFromTop (8);
+        auto area = getLocalBounds().reduced (6);
+        area.removeFromTop (16);
+        area.removeFromTop (3);
+        meter.setBounds (area.removeFromTop (14));
+        area.removeFromTop (3);
+        pingPong.setBounds (area.removeFromTop (15).removeFromLeft (100));
+        area.removeFromTop (3);
 
-        auto bottom = area.removeFromBottom (26);
-        pingPong.setBounds (bottom.removeFromLeft (160));
-
-        const int colW = area.getWidth() / 4;
-        const int rowH = area.getHeight() / 2;
+        const int rowH = area.getHeight() / 8;
         for (int i = 0; i < 8; ++i)
-        {
-            const int row = i / 4, col = i % 4;
-            knobs[i]->setBounds (area.getX() + col * colW, area.getY() + row * rowH, colW, rowH);
-        }
+            faders[i]->setBounds (area.removeFromTop (rowH));
     }
 
 private:
     AnalogDelay& proc;
-    VuMeter meter { proc };
-    juce::OwnedArray<Knob> knobs;
+    LedMeter meter { proc };
+    juce::OwnedArray<Fader> faders;
     juce::ToggleButton pingPong;
     std::unique_ptr<APVTS::ButtonAttachment> ppAttachment;
 };
