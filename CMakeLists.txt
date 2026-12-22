@@ -28,3 +28,22 @@ target_compile_definitions(MiniEQ PUBLIC
 target_link_libraries(MiniEQ
     PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags)
+
+juce_add_plugin(AnalogDelay
+    PRODUCT_NAME "AnalogDelay"
+    COMPANY_NAME "dariofcad"
+    PLUGIN_MANUFACTURER_CODE Dfca
+    PLUGIN_CODE Adly
+    FORMATS VST3 AU
+    AU_MAIN_TYPE kAudioUnitType_Effect
+    VST3_CATEGORIES Fx Delay)
+
+target_sources(AnalogDelay PRIVATE Source/AnalogDelay.cpp)
+target_compile_features(AnalogDelay PRIVATE cxx_std_20)
+target_compile_definitions(AnalogDelay PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(AnalogDelay
+    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags)
